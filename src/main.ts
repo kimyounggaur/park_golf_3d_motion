@@ -40,7 +40,8 @@ const motionPoints=['테이크백','백스윙','탑','다운스윙','임팩트',
 function parse():Route {
  const [path,Q]=location.hash.slice(1).split('?');
  const q=new URLSearchParams(Q);const [,id]=path.split('/');
- if(path==='studio'||path.startsWith('studio/'))return {teacher:false,practice:false,studio:motionById(id)??motions[0]};
+ // 앱을 열면 첫 화면에서 바로 3D 동작 연습실이 시작됩니다. 기존 홈은 #home 입니다.
+ if(path===''||path==='studio'||path.startsWith('studio/'))return {teacher:false,practice:false,studio:motionById(id)??motions[0]};
  const teacher=path==='teacher'||path.startsWith('teacher/');
  const lesson=lessonById(id)??(teacher?holeLesson:undefined);
  return {lesson,teacher,practice:!teacher&&lesson?.id==='L07'&&q.get('practice')==='1',scene:teacher?Math.max(0,Number(q.get('step'))||0):undefined};
@@ -75,7 +76,7 @@ function sceneFor(step:Step) {
 }
 
 function header() {
- return `<header class="site-header"><div class="header-inner"><a class="brand" href="#" data-action="home" aria-label="첫 홀 파크골프 홈"><span class="brand-mark">${icon('flag')}</span><span class="brand-text">첫 홀 파크골프</span></a><nav class="header-actions" aria-label="주 메뉴">
+ return `<header class="site-header"><div class="header-inner"><a class="brand" href="#home" data-action="home" aria-label="첫 홀 파크골프 홈"><span class="brand-mark">${icon('flag')}</span><span class="brand-text">첫 홀 파크골프</span></a><nav class="header-actions" aria-label="주 메뉴">
  <button type="button" class="${route.studio?'active':''}" data-action="studio" ${route.studio?'aria-current="page"':''}>${icon('cube')}<span><span class="nav-studio-prefix">동작 </span>연습실</span></button>
  <button type="button" data-action="list">${icon('list')}<span>레슨 목록</span></button>
  <button type="button" class="${route.teacher?'active':''}" data-action="teacher">${icon('screen')}<span>${route.teacher?'수업 보기 종료':'수업 보기'}</span></button>
@@ -379,7 +380,7 @@ function displayDialog(type:string){
  document.body.append(d);d.addEventListener('close',()=>d.remove());d.showModal();
 }
 let reviewIndex=-1;
-function backList(){if(route.lesson||route.studio){history.pushState(null,'',location.pathname+location.search);void mountRoute(false,true);}else renderHome(true)}
+function backList(){if(route.lesson||route.studio){history.pushState(null,'',location.pathname+location.search+'#home');void mountRoute(false,true);}else renderHome(true)}
 document.addEventListener('click',async evt=>{
  const target=evt.target as HTMLElement;
  if(target.closest('.skip-link')){
@@ -390,7 +391,7 @@ document.addEventListener('click',async evt=>{
  if(b.tagName==='A')evt.preventDefault();
  if(a!=='settings'&&a!=='sources'&&a!=='scene-select')b.closest<HTMLDialogElement>('dialog')?.close();
  switch(a){
-  case 'home':nav('');break;
+  case 'home':nav('home');break;
   case 'list':backList();break;
   case 'studio':nav('studio/'+(v||motions[0].id));break;
   case 'start':nav('lesson/L01');break;
