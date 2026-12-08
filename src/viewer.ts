@@ -3,6 +3,7 @@ import { OrbitControls } from 'three/addons/controls/OrbitControls.js'
 import { GLTFLoader, type GLTF } from 'three/addons/loaders/GLTFLoader.js'
 import { clone } from 'three/addons/utils/SkeletonUtils.js'
 import type { Ball, SceneSpec, Vec, View } from './types'
+import { createSkyEnvironment, detectTier, enhanceAsset, makeMat, makeTurf, SUN_DIRECTION, type Tier } from './look'
 
 type Hooks = { onError?: (error: unknown) => void; onReady?: () => void; onSelect?: (id: string) => void }
 type Guide = { id: string; text: string; point: THREE.Vector3; color?: string; clickable?: boolean }
@@ -82,13 +83,19 @@ export class Viewer {
   private headLabel: Guide | undefined
   private spinning = 0
   private follow: THREE.Object3D | undefined
+  private readonly tier: Tier = detectTier()
+  private readonly sun = new THREE.DirectionalLight('#fff1d6', 2.9)
+  private readonly environment: THREE.Texture
 
   constructor(private readonly container: HTMLElement, private readonly hooks: Hooks = {}) {
-    this.renderer = new THREE.WebGLRenderer({ alpha: true, antialias: true, powerPreference: 'low-power' })
+    this.renderer = new THREE.WebGLRenderer({ alpha: true, antialias: true, powerPreference: this.tier === 'high' ? 'high-performance' : 'default' })
     this.renderer.setClearColor('#cce3d4', 0)
-    this.renderer.setPixelRatio(Math.min(devicePixelRatio, 1.6))
-    this.renderer.toneMapping = THREE.ACESFilmicToneMapping
-    this.renderer.toneMappingExposure = 1.24
+    this.renderer.setPixelRatio(Math.min(devicePixelRatio, this.tier === 'high' ? 2 : 1.75))
+    this.renderer.toneMapping = THREE.NeutralToneMapping
+    this.renderer.toneMappingExposure = .98
+    this.renderer.shadowMap.enabled = true
+    this.renderer.shadowMap.type = THREE.PCFSoftShadowMap
+    this.renderer.shadowMap.autoUpdate = true
     const canvas = this.renderer.domElement
     canvas.setAttribute('aria-hidden', 'true')
     canvas.style.cssText = 'display:block;width:100%;height:100%;touch-action:none'
@@ -106,13 +113,24 @@ export class Viewer {
     this.controls.minPolarAngle = .015
     this.controls.addEventListener('change', this.requestRender)
     this.controls.addEventListener('start', () => { this.userOrbit = true })
-    this.scene.add(new THREE.HemisphereLight('#fff7e6', '#687c6e', 2.65))
-    const key = new THREE.DirectionalLight('#ffefcc', 2.5)
-    key.position.set(4, 9, 5)
-    this.scene.add(key)
-    const fill = new THREE.DirectionalLight('#c7e9fc', 1.1)
+    // Image-based sky light for reflections and soft ambient, a warm shadow-casting sun,
+    // a cool fill from the opposite side, and a back rim light that separates the figure.
+    this.environment = createSkyEnvironment(this.renderer)
+    this.scene.environment = this.environment
+    this.scene.environmentIntensity = .75
+    this.scene.add(new THREE.HemisphereLight('#fff7e6', '#5d7254', .7))
+    const size = this.tier === 'high' ? 2048 : 1024
+    this.sun.castShadow = true
+    this.sun.shadow.mapSize.set(size, size)
+    this.sun.shadow.radius = 3
+    this.sun.shadow.bias = -.0004
+    this.sun.shadow.normalBias = .012
+    this.scene.add(this.sun, this.sun.target)
+    const fill = new THREE.DirectionalLight('#cfe6ff', .55)
     fill.position.set(-5, 4, -4)
-    this.scene.add(fill, this.stage)
+    const rim = new THREE.DirectionalLight('#fff4e0', 1.1)
+    rim.position.set(-6, 5, 2)
+    this.scene.add(fill, rim, this.stage)
     this.observer = new ResizeObserver(() => this.resize())
     this.observer.observe(container)
     this.view('reset')
@@ -128,6 +146,7 @@ export class Viewer {
     let pending = this.assets.get(path)
     if (!pending) {
       pending = this.loader.loadAsync(new URL(path, pathRoot).href).then(asset => {
+        enhanceAsset(asset.scene, this.tier)
         return asset
       }).catch(error => {
         this.assets.delete(path)
@@ -179,6 +198,7 @@ export class Viewer {
       if (token !== this.ticket || this.destroyed) return
       this.clearStage()
       this.layout = this.build(spec, loaded)
+      this.fitSun()
       if (keepFrame) {
         const centerChange = this.controls.target.distanceTo(this.layout.point) > Math.max(this.layout.width, .08) * .22
         if (centerChange || spec.lines !== old?.lines) this.view('reset')
@@ -189,6 +209,28 @@ export class Viewer {
     } catch (error) {
       if (token === this.ticket && !this.destroyed) this.hooks.onError?.(error)
     }
+  }
+
+  // Keep the sun's shadow frustum tight around what the scene frames, so shadows stay crisp
+  // for a close-up glove and still cover the whole hole in the overview.
+  private fitSun() {
+    const { point, width, height } = this.layout
+    const half = Math.max(width, height) * .8 + .4
+    const center = point.clone()
+    center.y = 0
+    this.sun.target.position.copy(center)
+    this.sun.position.copy(center).addScaledVector(SUN_DIRECTION, half * 3)
+    const cam = this.sun.shadow.camera
+    cam.left = -half
+    cam.right = half
+    cam.top = half
+    cam.bottom = -half
+    cam.near = .01
+    cam.far = half * 6
+    cam.updateProjectionMatrix()
+    this.sun.target.updateMatrixWorld()
+    this.sun.shadow.normalBias = Math.min(.04, .006 + half * .0025)
+    this.sun.shadow.needsUpdate = true
   }
 
   private dependencies(s: SceneSpec) {
@@ -285,8 +327,14 @@ export class Viewer {
     this.bindClip(demo, loaded.get(DEMO)!, clip)
     const putt = clip.startsWith('putt')
     // Practice mat, target line and a direction arrow toward the target (-z).
-    const mat = this.makeFloor(2.3, 3.6)
-    mat.position.z = -.55
+    const ground = this.makeFloor(2.6, 4, putt ? 'green' : 'turf')
+    ground.position.z = -.55
+    if (!putt) {
+      const mat = makeMat(1.25, 1.5)
+      this.generated.push(mat)
+      mat.mesh.position.set(-.32, 0, 0)
+      this.stage.add(mat.mesh)
+    }
     const reach = clip === 'putt_short' ? -.75 : -1.6
     this.makeLine([trackAt(0, .006, .55), trackAt(0, .006, reach)], MOSS, .006)
     const arrowGeo = new THREE.ConeGeometry(.045, .12, 18)
@@ -702,6 +750,8 @@ export class Viewer {
         const target = Object.entries(palette).find(([name]) => old.name.startsWith(name))
         if (!target || !(old as THREE.MeshStandardMaterial).color) return old
         const tinted = (old as THREE.MeshStandardMaterial).clone()
+        tinted.onBeforeCompile = old.onBeforeCompile
+        tinted.customProgramCacheKey = old.customProgramCacheKey
         this.generated.push(tinted)
         tinted.color.set(target[1])
         return tinted
@@ -744,15 +794,12 @@ export class Viewer {
     return guide
   }
 
-  private makeFloor(width: number, height: number) {
-    const geo = new THREE.PlaneGeometry(width, height)
-    const mat = new THREE.MeshStandardMaterial({ color: '#78a68a', roughness: 1 })
-    this.generated.push(geo, mat)
-    const plane = new THREE.Mesh(geo, mat)
-    plane.rotation.x = -Math.PI / 2
-    plane.position.y = -.005
-    this.stage.add(plane)
-    return plane
+  private makeFloor(width: number, height: number, kind: 'turf' | 'green' = 'turf') {
+    const turf = makeTurf(width * 1.6, height * 1.6, kind)
+    this.generated.push(turf)
+    turf.mesh.position.y = -.005
+    this.stage.add(turf.mesh)
+    return turf.mesh
   }
 
   private makeTarget(x: number, z: number, size: number, color: string) {
@@ -889,6 +936,7 @@ export class Viewer {
     for (const pending of this.assets.values()) void pending.then(asset => disposeTree(asset.scene)).catch(() => {})
     this.assets.clear()
     this.renderer.domElement.removeEventListener('webglcontextlost', this.contextLost)
+    this.environment.dispose()
     this.renderer.dispose()
     this.renderer.domElement.remove()
     this.layer.remove()
