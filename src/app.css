@@ -1198,6 +1198,11 @@ button > svg, .progress-chip > svg, .hero-meta svg, .stage-tag > svg, .feedback 
 .shortcut-help { font-size: .8rem; color: var(--muted); line-height: 1.6; }
 .shortcut-help b { color: var(--ink); margin-inline-end: 4px; }
 
+/* 넓은 화면: 오른쪽 설명 패널을 왼쪽 3D 패널 높이에 맞추고, 넘치는 내용은 패널 안에서 스크롤합니다. */
+@media (min-width: 961px) {
+  .studio-layout { align-items: stretch; }
+  .studio-coach { contain: size; overflow-y: auto; overscroll-behavior: contain; align-content: start; scrollbar-gutter: stable; }
+}
 @media (max-width: 960px) {
   .studio-layout { grid-template-columns: minmax(0, 1fr); }
   .phase-list { display: none; }
