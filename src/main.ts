@@ -7,6 +7,8 @@ import type { Lesson, LessonId, SceneSpec, Step, View } from './types.ts';
 import { armImpact, soundImpact } from './impactAudio.ts';
 import { icon } from './icons.ts';
 import type { Viewer } from './viewer.ts';
+import { motionById, motions, type Motion } from './motions.ts';
+import { mountStudio, studioMarkup } from './studio.ts';
 
 const lessons:Lesson[]=[...introLessons,holeLesson];
 const app=document.querySelector<HTMLElement>('#app')!;
@@ -21,7 +23,8 @@ const lessonNumber=(l:Lesson)=>l.id.slice(1);
 const lessonById=(id:unknown)=>lessons.find(l=>l.id===id);
 const $=(sel:string)=>document.querySelector<HTMLElement>(sel);
 const motionPreference=matchMedia('(prefers-reduced-motion: reduce)');
-type Route={lesson?:Lesson;teacher:boolean;practice:boolean;scene?:number};
+type Route={lesson?:Lesson;teacher:boolean;practice:boolean;scene?:number;studio?:Motion};
+let studio:{dispose():void}|undefined;
 let route:Route={teacher:false,practice:false};
 let store:ProgressStore<Progress>;
 let localAttempt=attempt();
@@ -37,6 +40,7 @@ const motionPoints=['테이크백','백스윙','탑','다운스윙','임팩트',
 function parse():Route {
  const [path,Q]=location.hash.slice(1).split('?');
  const q=new URLSearchParams(Q);const [,id]=path.split('/');
+ if(path==='studio'||path.startsWith('studio/'))return {teacher:false,practice:false,studio:motionById(id)??motions[0]};
  const teacher=path==='teacher'||path.startsWith('teacher/');
  const lesson=lessonById(id)??(teacher?holeLesson:undefined);
  return {lesson,teacher,practice:!teacher&&lesson?.id==='L07'&&q.get('practice')==='1',scene:teacher?Math.max(0,Number(q.get('step'))||0):undefined};
@@ -72,6 +76,7 @@ function sceneFor(step:Step) {
 
 function header() {
  return `<header class="site-header"><div class="header-inner"><a class="brand" href="#" data-action="home" aria-label="첫 홀 파크골프 홈"><span class="brand-mark">${icon('flag')}</span><span class="brand-text">첫 홀 파크골프</span></a><nav class="header-actions" aria-label="주 메뉴">
+ <button type="button" class="${route.studio?'active':''}" data-action="studio" ${route.studio?'aria-current="page"':''}>${icon('cube')}<span><span class="nav-studio-prefix">동작 </span>연습실</span></button>
  <button type="button" data-action="list">${icon('list')}<span>레슨 목록</span></button>
  <button type="button" class="${route.teacher?'active':''}" data-action="teacher">${icon('screen')}<span>${route.teacher?'수업 보기 종료':'수업 보기'}</span></button>
  <button type="button" data-action="settings" aria-label="설정">${icon('settings')}<span class="nav-settings-label">설정</span></button>
@@ -85,6 +90,8 @@ function renderHome(focusList=false) {
  <div class="hero-actions"><button class="primary" data-action="${last?'resume':'start'}">${icon('play')} ${last?'이어서 배우기':'처음부터 배우기'}</button><button class="secondary" data-action="${last?'start':'list'}">${last?'처음부터 배우기':'레슨 목록'}</button></div>
  <div class="hero-meta"><span>${icon('cube')} 자유 시점 3D</span><span>${icon('flag')} 50m 파3 연습 홀</span></div>
  </div><div class="hero-art"><img src="${asset('web/hero.webp')}" alt="티잉 구역부터 깃대까지 이어지는 50m 파3 연습 코스" fetchpriority="high" width="1216" height="810"></div></section>
+ <section class="studio-promo" aria-labelledby="studio-title"><div class="section-lead"><div><div class="eyebrow">3D 동작 연습실</div><h2 id="studio-title">동작을 단계별로 천천히</h2><p>스윙·어프로치·퍼팅을 단계마다 멈춰 보고, 느리게 반복하며 원하는 시점에서 살펴보세요.</p></div></div>
+ <div class="studio-cards">${motions.map(m=>`<button class="studio-card" data-action="studio" data-value="${m.id}"><span class="studio-card-icon">${icon('cube')}</span><strong>${h(m.title)}</strong><small>${h(m.summary)}</small><span class="studio-card-meta">${m.phases.length}단계 · 0.1배속까지</span></button>`).join('')}</div></section>
  <section class="curriculum" id="curriculum" tabindex="-1"><div class="section-lead"><div><div class="eyebrow">학습 순서</div><h2>기초부터 첫 홀까지</h2><p>배우고 싶은 레슨부터 바로 열 수 있어요.</p></div><div class="progress-chip" aria-label="레슨 ${count}개 완료">${icon('check')} ${count} / 7 완료</div></div>
  <div class="lesson-list">${lessons.map(l=>{const d=state.completed.includes(l.id),doing=!!state.lessons[l.id];return `<button class="lesson-row" data-action="open" data-value="${l.id}"><span class="lesson-index">${lessonNumber(l)}</span><span class="lesson-label"><strong>${h(l.title)}</strong><small>${h(l.goal)}</small></span><span class="lesson-state ${d?'complete':doing?'in-progress':''}">${d?'완료':doing?'진행 중':'시작 전'}</span><span class="lesson-arrow" aria-hidden="true">${icon('right')}</span></button>`}).join('')}</div></section>
  <footer class="home-footer"><span>첫 홀 파크골프</span><button data-action="sources">${icon('book')} 근거 자료</button></footer>
@@ -154,7 +161,9 @@ function sceneDisplay(step:Step,force=false) {
   }catch{if(claim===sceneToken){assetFailed=true;sceneDisplay(step,true);renderTools();renderTask();}}
  })();
 }
-const names:Record<View,string>={front:'앞에서',side:'옆에서',top:'위에서',hands:'손 확대',palm:'손바닥',back:'뒤에서',reset:'처음 시점'};
+const names:Record<View,string>={front:'앞에서',side:'옆에서',top:'위에서',hands:'손 확대',palm:'손바닥',back:'뒤에서',line:'뒤에서',target:'목표 쪽',reset:'처음 시점'};
+/** 레슨의 동작 장면에서 연습실로 이어지는 동작 */
+function studioFor(step:Step){const k=step.scene.kind;return k==='swing'?'swing':k==='approach'?'approach':k==='putt'&&step.scene.variant!=='compare'?(sceneFor(step).scene.variant==='long'?'putt-long':'putt-short'):'';}
 function renderTools(){
  const tools=$('#scene-tools');const step=stepNow();if(!tools||!step)return;
  const cards=preferences.cards||assetFailed;const canMove=motion(step);
@@ -165,6 +174,7 @@ function renderTools(){
  ${canMove?`<div class="motion-panel"><div class="motion-controls"><button class="play-control" data-action="play">${icon(playing?'pause':'play')} <span>${playing?'일시정지':time>0&&time<totalTime(step)?'이어서 재생':'시범 보기'}</span></button>
  <label>속도 <select data-field="speed" aria-label="재생 속도"><option value="1" ${speed===1?'selected':''}>1배</option><option value="0.5" ${speed===.5?'selected':''}>0.5배</option><option value="0.25" ${speed===.25?'selected':''}>0.25배</option></select></label><span id="time-text"></span></div>
  <input id="timeline" type="range" min="0" max="${totalTime(step)}" step="0.03333333" value="${time}" aria-label="시범 재생 위치"><div class="frame-controls"><button data-action="frame" data-value="-1">${icon('back')} 이전</button><span id="frame-info"></span><button data-action="frame" data-value="1">다음 ${icon('right')}</button></div></div>`:''}
+ ${canMove&&studioFor(step)?`<button class="studio-link" data-action="studio" data-value="${studioFor(step)}">${icon('cube')} 연습실에서 단계별 설명과 함께 보기</button>`:''}
  ${assetFailed?'<p class="scene-note" role="status">3D를 열지 못했습니다. 이미지와 설명으로 계속할 수 있어요.</p>':''}`;
  updateTimeline();
 }
@@ -311,7 +321,14 @@ function updateStep(force=false,focus=false) {
 }
 function dispose(){if(viewer){viewer.dispose();viewer=undefined;}}
 async function mountRoute(scroll=true,showList=false) {
- pause(); sceneToken++;dispose(); previewScene='';stageKey='';notice='';reviewing=false;route=parse();
+ pause(); sceneToken++;dispose();studio?.dispose();studio=undefined; previewScene='';stageKey='';notice='';reviewing=false;route=parse();
+ if(route.studio){
+  const m=route.studio;
+  app.innerHTML=header()+studioMarkup(m);
+  studio=mountStudio(app.querySelector<HTMLElement>('.studio-shell')!,m,{cards:preferences.cards,reduce:preferences.reduce,open:id=>nav('studio/'+id),lesson:id=>nav(lessonRoute(id as LessonId,false))});
+  if(scroll)window.scrollTo(0,0);
+  return;
+ }
  if(route.teacher)localAttempt={...attempt(),step:Math.min(route.scene??0,(route.lesson?.steps.length??1)-1)};
  if(!route.teacher&& route.lesson){
   await mutate((a,p)=>route.practice?!p.practice||!a.finished:(p.last!==route.lesson!.id||!p.lessons[route.lesson!.id]));
@@ -327,7 +344,7 @@ async function choose(id:string) {
   hiddenOptions=false;if(stepNow()?.id!==s.id)return;sceneDisplay(s);renderTools();renderTask(true);
  }
 }
-function setMode(v:boolean){preferences.cards=v;assetFailed=false;previewScene='';sceneToken++;pause();try{localStorage.setItem('first-hole-settings',JSON.stringify(preferences));}catch{}const s=stepNow();if(s){sceneDisplay(s,true);renderTools();renderTask();}}
+function setMode(v:boolean){if(route.studio){preferences.cards=v;try{localStorage.setItem('first-hole-settings',JSON.stringify(preferences));}catch{}void mountRoute(false);return;}preferences.cards=v;assetFailed=false;previewScene='';sceneToken++;pause();try{localStorage.setItem('first-hole-settings',JSON.stringify(preferences));}catch{}const s=stepNow();if(s){sceneDisplay(s,true);renderTools();renderTask();}}
 function handlePlay(){
  const s=stepNow();if(!s)return;
  if(playing){pause(true);return;}
@@ -362,7 +379,7 @@ function displayDialog(type:string){
  document.body.append(d);d.addEventListener('close',()=>d.remove());d.showModal();
 }
 let reviewIndex=-1;
-function backList(){if(route.lesson){history.pushState(null,'',location.pathname+location.search);void mountRoute(false,true);}else renderHome(true)}
+function backList(){if(route.lesson||route.studio){history.pushState(null,'',location.pathname+location.search);void mountRoute(false,true);}else renderHome(true)}
 document.addEventListener('click',async evt=>{
  const target=evt.target as HTMLElement;
  if(target.closest('.skip-link')){
@@ -375,6 +392,7 @@ document.addEventListener('click',async evt=>{
  switch(a){
   case 'home':nav('');break;
   case 'list':backList();break;
+  case 'studio':nav('studio/'+(v||motions[0].id));break;
   case 'start':nav('lesson/L01');break;
   case 'resume':if(store.current.last)nav('lesson/'+store.current.last);break;
   case 'open':nav(lessonRoute(v as LessonId));break;

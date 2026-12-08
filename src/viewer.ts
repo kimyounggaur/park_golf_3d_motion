@@ -78,6 +78,10 @@ export class Viewer {
   private mixer: THREE.AnimationMixer | undefined
   private action: THREE.AnimationAction | undefined
   private stepFrame: ((seconds: number) => void) | undefined
+  private trail: THREE.Group | undefined
+  private headLabel: Guide | undefined
+  private spinning = 0
+  private follow: THREE.Object3D | undefined
 
   constructor(private readonly container: HTMLElement, private readonly hooks: Hooks = {}) {
     this.renderer = new THREE.WebGLRenderer({ alpha: true, antialias: true, powerPreference: 'low-power' })
@@ -148,6 +152,9 @@ export class Viewer {
     this.mixer = undefined
     this.action = undefined
     this.stepFrame = undefined
+    this.trail = undefined
+    this.headLabel = undefined
+    this.follow = undefined
     this.stage.traverse(o => {
       if ((o as THREE.SkinnedMesh).isSkinnedMesh) (o as THREE.SkinnedMesh).skeleton.dispose()
     })
@@ -199,6 +206,7 @@ export class Viewer {
       case 'approach': return [COURSE, DEMO]
       case 'putt': return [COURSE, DEMO, GOLD_BALL]
       case 'hole': return [COURSE, TEE_SCENE, GOLD_BALL, RED_BALL, ...(s.shot ? [DEMO] : [])]
+      case 'studio': return [DEMO]
     }
   }
 
@@ -264,7 +272,137 @@ export class Viewer {
       case 'approach':
       case 'putt': return this.shortGame(spec, loaded)
       case 'hole': return this.hole(spec, loaded)
+      case 'studio': return this.studio(spec, loaded)
     }
+  }
+
+  // Motion studio: one coach on a practice mat, the club-head path, and phase markers along it.
+  private studio(spec: SceneSpec, loaded: Map<string, GLTF>): Layout {
+    const clip = spec.variant || 'swing_basic'
+    const demo = this.model(DEMO, loaded)
+    const tee = demo.getObjectByName('DemoTee')
+    if (tee) tee.visible = clip === 'swing_basic'
+    this.bindClip(demo, loaded.get(DEMO)!, clip)
+    const putt = clip.startsWith('putt')
+    // Practice mat, target line and a direction arrow toward the target (-z).
+    const mat = this.makeFloor(2.3, 3.6)
+    mat.position.z = -.55
+    const reach = clip === 'putt_short' ? -.75 : -1.6
+    this.makeLine([trackAt(0, .006, .55), trackAt(0, .006, reach)], MOSS, .006)
+    const arrowGeo = new THREE.ConeGeometry(.045, .12, 18)
+    const arrowMat = new THREE.MeshBasicMaterial({ color: MOSS })
+    this.generated.push(arrowGeo, arrowMat)
+    const arrow = new THREE.Mesh(arrowGeo, arrowMat)
+    arrow.rotation.x = -Math.PI / 2
+    arrow.position.set(0, .01, reach - .05)
+    this.stage.add(arrow)
+    this.addGuide('target', '목표 방향', trackAt(0, .06, reach - .14), MOSS)
+
+    // Sample the club head across the clip to draw its path, then return to the requested frame.
+    const head = demo.getObjectByName('Socket_Impact')
+    const hand = demo.getObjectByName('handL') ?? demo.getObjectByName('hand.L') ?? undefined
+    this.follow = hand
+    const trail = new THREE.Group()
+    this.trail = trail
+    this.stage.add(trail)
+    const sample = (t: number) => {
+      this.action!.time = t
+      this.mixer!.update(0)
+      demo.updateMatrixWorld(true)
+      return head!.getWorldPosition(new THREE.Vector3())
+    }
+    let marker: THREE.Mesh | undefined
+    const dots: THREE.Mesh[] = []
+    if (head && this.action && this.mixer) {
+      const duration = this.action.getClip().duration
+      const points: THREE.Vector3[] = []
+      for (let i = 0; i <= 90; i++) points.push(sample(duration * i / 90))
+      // Drop repeated samples (the still address frames) so the curve has usable tangents.
+      const distinct = (list: THREE.Vector3[]) => list.filter((p, i) => i === 0 || p.distanceTo(list[i - 1]) > 1e-4)
+      const back = distinct(points.slice(0, 61)), through = distinct(points.slice(60))
+      if (back.length > 1) trail.add(this.makeLine(back, GOLD, putt ? .0045 : .007, 120))
+      if (through.length > 1) trail.add(this.makeLine(through, COPPER, putt ? .0045 : .007, 120))
+      const dotGeo = new THREE.SphereGeometry(putt ? .011 : .017, 16, 12)
+      this.generated.push(dotGeo)
+      for (const time of spec.marks ?? []) {
+        const dotMat = new THREE.MeshBasicMaterial({ color: DARK, transparent: true, opacity: .85, depthWrite: false })
+        this.generated.push(dotMat)
+        const dot = new THREE.Mesh(dotGeo, dotMat)
+        dot.position.copy(sample(time))
+        dot.userData.time = time
+        trail.add(dot)
+        dots.push(dot)
+      }
+      const markerGeo = new THREE.SphereGeometry(putt ? .016 : .026, 20, 14)
+      const markerMat = new THREE.MeshBasicMaterial({ color: '#fffdf1', depthTest: false, transparent: true })
+      this.generated.push(markerGeo, markerMat)
+      marker = new THREE.Mesh(markerGeo, markerMat)
+      marker.renderOrder = 3
+      trail.add(marker)
+      sample(0)
+    }
+    this.headLabel = this.addGuide('phase', '', trackAt(0, .3, 0), DARK)
+    const label = this.guideGroups.get('phase')
+    if (label) { label.style.fontSize = 'clamp(12px,2.6vw,15px)'; label.style.background = '#14402f'; label.style.color = '#f4fbdc' }
+    const ballHalo = this.makeTarget(0, 0, putt ? .05 : .08, GOLD)
+    ballHalo.position.y = .02
+    this.stepFrame = seconds => {
+      if (head && marker) {
+        demo.updateMatrixWorld(true)
+        head.getWorldPosition(marker.position)
+        this.headLabel?.point.copy(marker.position).add(trackAt(0, putt ? .09 : .14, 0))
+        let current: THREE.Mesh | undefined
+        for (const dot of dots) if (seconds + 1e-4 >= dot.userData.time) current = dot
+        for (const dot of dots) {
+          dot.scale.setScalar(dot === current ? 1.7 : 1)
+          ;(dot.material as THREE.MeshBasicMaterial).color.set(dot === current ? GOLD : DARK)
+        }
+      }
+      ballHalo.visible = seconds >= 1.94 && seconds < 2.2
+      if (this.activeView === 'hands' && !this.userOrbit && hand) {
+        demo.updateMatrixWorld(true)
+        const aim = hand.getWorldPosition(new THREE.Vector3())
+        aim.y -= putt ? .2 : .1
+        this.camera.position.add(aim.clone().sub(this.controls.target))
+        this.controls.target.copy(aim)
+        this.controls.update()
+      }
+    }
+    const span = clip === 'putt_short' ? 1.95 : clip === 'swing_basic' ? 2.85 : 2.5
+    const center = clip === 'putt_short' ? -.12 : clip === 'swing_basic' ? -.18 : -.4
+    return { point: trackAt(-.12, .72, center), width: span, height: 1.75, angle: trackAt(2, .55, .75) }
+  }
+
+  /** Show or hide the club-head path in the motion studio. */
+  setTrail(visible: boolean) {
+    if (this.trail) this.trail.visible = visible
+    const label = this.guideGroups.get('phase')
+    if (label) label.style.display = visible ? '' : 'none'
+    this.requestRender()
+  }
+
+  /** Text shown next to the club head in the motion studio. */
+  setHeadLabel(text: string) {
+    const label = this.guideGroups.get('phase')
+    if (label && label.textContent !== text) label.textContent = text
+  }
+
+  /** Slowly orbit around the current target. */
+  setAutoRotate(on: boolean) {
+    this.controls.autoRotate = on
+    this.controls.autoRotateSpeed = 1.6
+    cancelAnimationFrame(this.spinning)
+    this.spinning = 0
+    if (!on || this.destroyed) return
+    let last = performance.now()
+    const spin = (now: number) => {
+      if (this.destroyed || !this.controls.autoRotate) return
+      this.controls.update((now - last) / 1000)
+      last = now
+      this.requestRender()
+      this.spinning = requestAnimationFrame(spin)
+    }
+    this.spinning = requestAnimationFrame(spin)
   }
 
   private course(variant: string, loaded: Map<string, GLTF>): Layout {
@@ -614,6 +752,7 @@ export class Viewer {
     plane.rotation.x = -Math.PI / 2
     plane.position.y = -.005
     this.stage.add(plane)
+    return plane
   }
 
   private makeTarget(x: number, z: number, size: number, color: string) {
@@ -627,9 +766,9 @@ export class Viewer {
     return marker
   }
 
-  private makeLine(pts: THREE.Vector3[], color: string, width: number) {
+  private makeLine(pts: THREE.Vector3[], color: string, width: number, segments = 4) {
     const curve = new THREE.CatmullRomCurve3(pts)
-    const geo = new THREE.TubeGeometry(curve, 4, width, 6, false)
+    const geo = new THREE.TubeGeometry(curve, segments, width, 6, false)
     const mat = new THREE.MeshBasicMaterial({ color, opacity: .83, transparent: true, depthWrite: false })
     this.generated.push(geo, mat)
     const line = new THREE.Mesh(geo, mat)
@@ -657,6 +796,29 @@ export class Viewer {
     let distance = Math.max(this.layout.width, this.layout.height) * 2
     let direction = this.layout.angle
     this.camera.zoom = 1
+    if (this.active?.kind === 'studio') {
+      const studioDirections: Partial<Record<View, THREE.Vector3>> = {
+        front: trackAt(2, .32, .02), line: trackAt(.42, .36, 2), target: trackAt(.42, .36, -2),
+        top: trackAt(.02, 2, .035), hands: trackAt(2, .55, .9), back: trackAt(-2, .32, .02),
+      }
+      direction = studioDirections[view] ?? direction
+      if (view === 'top') this.camera.zoom = 1.1
+      if (view === 'hands') {
+        this.camera.zoom = 2.3
+        if (this.follow) {
+          this.stage.updateMatrixWorld(true)
+          this.follow.getWorldPosition(target)
+          target.y -= this.active.variant?.startsWith('putt') ? .2 : .1
+        }
+      }
+      distance = Math.max(.4, distance)
+      this.controls.target.copy(target)
+      this.camera.position.copy(target).add(direction.clone().normalize().multiplyScalar(distance))
+      this.camera.lookAt(target)
+      this.controls.update()
+      this.resize()
+      return
+    }
     switch (view) {
       case 'front': direction = trackAt(2, .20, .18); break
       case 'side': direction = this.active?.kind === 'swing' ? trackAt(1.62, .24, .60) : trackAt(.2, .66, 2); break
@@ -720,6 +882,7 @@ export class Viewer {
     if (this.destroyed) return
     this.destroyed = true
     cancelAnimationFrame(this.raf)
+    cancelAnimationFrame(this.spinning)
     this.clearStage()
     this.observer.disconnect()
     this.controls.dispose()

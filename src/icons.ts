@@ -11,6 +11,8 @@ const icons:Record<string,string>={
  check:'<path d="m5 12 4 4L19 6"/>',close:'<path d="m6 6 12 12M18 6 6 18"/>',
  reset:'<path d="M3 11a9 9 0 1 1 2 7M3 4v7h7"/>', book:'<path d="M4 19V5h7l1 2 1-2h7v14h-7l-1 2-1-2zM12 7v14"/>',
  map:'<path d="M9 4 3 7v13l6-3 6 3 6-3V4l-6 3zm0 0v13m6-10v13"/>',
+ trail:'<path d="M4 18c3-9 8-13 16-12" stroke-dasharray="3 3"/><circle cx="20" cy="6" r="2"/><circle cx="4" cy="18" r="1.5"/>',
+ first:'<path d="M6 5v14M18 6l-8 6 8 6z"/>',last:'<path d="M18 5v14M6 6l8 6-8 6z"/>',
  help:'<circle cx="12" cy="12" r="9"/><path d="M9 9a3 3 0 1 1 4 3c-1 .5-1 1-1 2m0 2h.01"/>'
 };
 export function icon(name:string){return `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${icons[name]??icons.flag}</svg>`}
